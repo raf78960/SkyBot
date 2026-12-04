@@ -13,7 +13,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import database as db
-
+                
 SKY_COLOR = 0x1E90FF
 MAX_MENTIONS_PER_SLOT = 40
 # Discord : somme des textes de TOUS les embeds d'un message ≤ 6000.
