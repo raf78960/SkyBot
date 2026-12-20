@@ -1450,6 +1450,18 @@ async def get_user_contest_entries(contest_id: int, user_id: int):
         return [dict(row) for row in rows]
 
 
+async def get_contest_entry_by_message(message_id: int):
+    """Participation correspondant à un message (photo) du concours, ou None."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT * FROM contest_entries WHERE message_id = ? ORDER BY id DESC LIMIT 1",
+            (message_id,),
+        )
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
 async def delete_contest_entry(entry_id: int):
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("DELETE FROM contest_entries WHERE id = ?", (entry_id,))
