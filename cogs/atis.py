@@ -791,9 +791,14 @@ class AtisCog(commands.Cog):
 
     async def play_atis(self, icao, voice_channel, text_channel, repeat_info=None):
         atis_text, letter = await self.generate_atis(icao)
+        voice_error = None
         try:
             ensure_voice_dependencies()
             ffmpeg_path = find_ffmpeg()
+            if not ffmpeg_path:
+                raise RuntimeError(
+                    "FFmpeg introuvable sur le serveur (installe-le ou définis FFMPEG_PATH dans le .env)."
+                )
             if ffmpeg_path:
                 temp_dir = tempfile.gettempdir()
                 filename = os.path.join(temp_dir, f"atis_{icao}_{letter}.mp3")
@@ -831,9 +836,16 @@ class AtisCog(commands.Cog):
                     if os.path.exists(filename):
                         os.remove(filename)
         except Exception as e:
-            self.log(f"Voice failed for {icao}: {e}")
+            voice_error = e
+            self.log(f"Voice failed for {icao}: {type(e).__name__}: {e}")
 
         embed = self.build_embed(icao, letter, atis_text, repeat_info)
+        if voice_error:
+            embed.add_field(
+                name="⚠️ Diffusion vocale impossible",
+                value=f"```{type(voice_error).__name__}: {voice_error}"[:1000] + "```",
+                inline=False,
+            )
         await text_channel.send(embed=embed)
 
     def _atc_only(self, interaction: discord.Interaction):
