@@ -380,6 +380,78 @@ class SiteOutbox(commands.Cog):
             embed.set_footer(text="site SkyCommunity Radar")
         return embed
 
+    async def _guild(self):
+        from config import GUILD_ID
+        if GUILD_ID:
+            return self.bot.get_guild(GUILD_ID)
+        return self.bot.guilds[0] if self.bot.guilds else None
+
+    async def _sync_site_absence(self, mtype: str, payload: dict) -> None:
+        """Absence créée / acceptée / raccourcie sur le site → enregistrée côté bot.
+        La boucle de cogs/absences.py donne puis retire seule le rôle « Absent » selon les dates."""
+        if mtype not in ("absence", "absence_accept", "absence_acceptee", "absence_shorten"):
+            return
+        import database as db
+        from datetime import date, datetime, timezone
+        from cogs.absences import _apply_temp_role
+
+        did, start, end = payload.get("discord_id"), payload.get("start"), payload.get("end")
+        if not (did and start and end):
+            log.warning("Absence site sans discord_id/dates (%s) — rôle Absent non géré", mtype)
+            return
+        try:
+            user_id = int(did)
+            start_d = date.fromisoformat(str(start)[:10])
+            end_d = date.fromisoformat(str(end)[:10])
+        except (TypeError, ValueError):
+            return
+        guild = await self._guild()
+        if not guild:
+            return
+        conf = await db.get_guild_config(guild.id) or {}
+        existing = await db.get_active_absence_for_user(guild.id, user_id)
+        if existing:
+            if existing["start_date"] != str(start_d) or existing["end_date"] != str(end_d):
+                await db.update_absence_dates(existing["id"], str(start_d), str(end_d))
+        else:
+            await db.create_absence(
+                guild_id=guild.id, user_id=user_id,
+                motif=(payload.get("reason") or "Absence déclarée sur le site")[:500],
+                start_date=str(start_d), end_date=str(end_d),
+            )
+        today = datetime.now(timezone.utc).date()
+        if start_d <= today <= end_d:
+            await _apply_temp_role(guild, user_id, conf, add=True)
+        elif end_d < today:
+            ex = await db.get_active_absence_for_user(guild.id, user_id)
+            if ex:
+                await db.expire_absence(ex["id"])
+            await _apply_temp_role(guild, user_id, conf, add=False)
+
+    async def _validation_atc_ping_mentions(self, guild: discord.Guild | None) -> str:
+        """Salon validation-ATC : ping uniquement Responsable ATC (Gérant ATC) + Admin (rôle staff)."""
+        if not guild:
+            return ""
+        import database as db
+        from config import GERANT_ATC_ROLE_ID
+        conf = await db.get_guild_config(guild.id) or {}
+        ids: list[int] = []
+        ids += db.parse_id_list(conf.get("gerant_atc_role_id"))
+        if GERANT_ATC_ROLE_ID:
+            ids.append(GERANT_ATC_ROLE_ID)
+        ids += db.parse_id_list(conf.get("staff_role_id"))
+        mentions: list[str] = []
+        for rid in ids:
+            role = guild.get_role(int(rid))
+            if role and role.mention not in mentions:
+                mentions.append(role.mention)
+        if not mentions:  # repli : par nom de rôle
+            for role in guild.roles:
+                n = role.name.lower()
+                if "responsable atc" in n or "gérant atc" in n or "gerant atc" in n or n in ("admin", "administrateur"):
+                    mentions.append(role.mention)
+        return " ".join(mentions)
+
     async def _handle(self, msg: dict[str, Any]) -> None:
         mid = msg.get("id")
         if not mid:
@@ -388,6 +460,12 @@ class SiteOutbox(commands.Cog):
         target = msg.get("target") or ""
         text = (msg.get("text") or "").strip()
         payload = msg.get("payload") or {}
+
+        if mtype.startswith("absence"):
+            try:
+                await self._sync_site_absence(mtype, payload)
+            except Exception as e:
+                log.warning("sync absence site: %s", e)
 
         # Message de type "traitee" → édite le message d'origine
         if mtype == "traitee":
@@ -508,6 +586,15 @@ class SiteOutbox(commands.Cog):
                     content = pings if pings else None
                     if pings:
                         allowed = discord.AllowedMentions(roles=True, users=True)
+
+                if target == "validation_atc":
+                    # Ce salon ne ping QUE Responsable ATC + Admin (pas le rôle fréquences)
+                    vp = await self._validation_atc_ping_mentions(guild)
+                    allowed = discord.AllowedMentions(roles=True, users=False)
+                    if embed is not None:
+                        content = vp or None
+                    else:
+                        content = f"{vp}\n{text[:1900]}".strip() if vp else text[:2000]
 
                 if embed is not None:
                     sent_msg = await channel.send(

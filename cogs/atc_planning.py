@@ -800,7 +800,17 @@ class ModifySlotModal(discord.ui.Modal, title="Modifier un créneau ATC"):
         view = PlanningModerationView(mod_id)
         self.bot.add_view(view)
         try:
-            msg = await mod_ch.send(embed=embed, view=view)
+            ping_ids = set(db.parse_id_list(conf.get("gerant_atc_role_id")))
+            ping_ids |= set(db.parse_id_list(conf.get("staff_role_id")))
+            if GERANT_ATC_ROLE_ID:
+                ping_ids.add(GERANT_ATC_ROLE_ID)
+            ping_roles = [r for r in (interaction.guild.get_role(i) for i in ping_ids) if r]
+            msg = await mod_ch.send(
+                content=" ".join(r.mention for r in ping_roles) or None,
+                embed=embed,
+                view=view,
+                allowed_mentions=discord.AllowedMentions(roles=True, users=False),
+            )
             await db.set_atc_planning_modification_message(mod_id, mod_ch.id, msg.id)
         except discord.HTTPException as e:
             await interaction.response.send_message(

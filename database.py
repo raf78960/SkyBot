@@ -2239,6 +2239,15 @@ async def cancel_absence(absence_id: int):
         await db.commit()
 
 
+async def update_absence_dates(absence_id: int, start_date: str, end_date: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE absences SET start_date = ?, end_date = ? WHERE id = ?",
+            (start_date, end_date, absence_id),
+        )
+        await db.commit()
+
+
 async def expire_absence(absence_id: int):
     now = datetime.now(timezone.utc).isoformat()
     async with aiosqlite.connect(DB_PATH) as db:

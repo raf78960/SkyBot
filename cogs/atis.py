@@ -808,13 +808,47 @@ class AtisCog(commands.Cog):
                     await asyncio.to_thread(
                         lambda: gTTS(text=atis_text, lang="fr").save(filename)
                     )
+                    if not os.path.exists(filename) or os.path.getsize(filename) < 1000:
+                        raise RuntimeError("Fichier audio TTS vide (gTTS injoignable ?).")
+
+                    # Vérifie que FFmpeg sait décoder le fichier (sinon lecture silencieuse)
+                    proc = await asyncio.create_subprocess_exec(
+                        ffmpeg_path, "-v", "error", "-i", filename, "-f", "null", "-",
+                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+                    )
+                    _, ff_err = await proc.communicate()
+                    if proc.returncode != 0 or ff_err.strip():
+                        raise RuntimeError(
+                            f"FFmpeg ne lit pas le fichier : {ff_err.decode(errors='ignore')[:300]}"
+                        )
+
+                    me = voice_channel.guild.me
+                    perms = voice_channel.permissions_for(me)
+                    if not perms.connect or not perms.speak:
+                        raise RuntimeError(
+                            f"Le bot n'a pas les permissions « Se connecter » / « Parler » dans {voice_channel.mention}."
+                        )
+
                     voice_client = discord.utils.get(
                         self.bot.voice_clients, guild=voice_channel.guild
                     )
                     if voice_client and voice_client.is_connected():
                         await voice_client.move_to(voice_channel)
                     else:
-                        voice_client = await voice_channel.connect(self_deaf=True)
+                        voice_client = await voice_channel.connect(self_deaf=True, timeout=30)
+                    # Salon de conférence : le bot doit pouvoir parler
+                    if isinstance(voice_channel, discord.StageChannel):
+                        try:
+                            await me.edit(suppress=False)
+                        except discord.HTTPException:
+                            pass
+                    # Laisse le temps à la connexion + au chiffrement DAVE de s'établir,
+                    # sinon les premières secondes d'audio sont perdues (silence)
+                    for _ in range(50):
+                        if voice_client.is_connected():
+                            break
+                        await asyncio.sleep(0.1)
+                    await asyncio.sleep(2)
                     if voice_client.is_playing():
                         voice_client.stop()
                     finished = asyncio.Event()
@@ -824,9 +858,12 @@ class AtisCog(commands.Cog):
                         playback_error = error
                         self.bot.loop.call_soon_threadsafe(finished.set)
 
-                    source = discord.FFmpegOpusAudio(filename, executable=ffmpeg_path)
+                    source = discord.FFmpegOpusAudio(
+                        filename, executable=ffmpeg_path, bitrate=96, options="-vn"
+                    )
                     voice_client.play(source, after=after_play)
-                    await finished.wait()
+                    await asyncio.wait_for(finished.wait(), timeout=300)
+                    await asyncio.sleep(1)  # laisse partir les derniers paquets avant de se déconnecter
                     if playback_error:
                         raise RuntimeError(f"Erreur pendant la lecture audio: {playback_error}")
                     self.log(f"ATIS diffusé {icao} {letter}")
