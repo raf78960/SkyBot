@@ -13,12 +13,13 @@
 #   GET  /api/frequencies               liste frequences actives
 #   POST /api/frequencies/open          ouvrir une frequence
 #   POST /api/frequencies/<id>/close    fermer
-#   POST /api/frequencies/<id>/lock     basculer verrouillage
+#   POST /api/frequencies/<id>/lock     {"locked": bool, "by_user_id": "..."}
 #   GET  /health                        sante (sans secret)
 
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import logging
 import os
 import secrets
@@ -56,12 +57,12 @@ def _check_secret() -> bool:
     return secrets.compare_digest(secret or "", BOT_API_SECRET)
 
 
-def _run_coro(coro):
+def _run_coro(coro, timeout: float = 45):
     """Exécute une coroutine sur la boucle du bot depuis le thread Flask."""
     if _loop is None or _bot is None:
         raise RuntimeError("Bot non prêt")
     fut = asyncio.run_coroutine_threadsafe(coro, _loop)
-    return fut.result(timeout=45)
+    return fut.result(timeout=timeout)
 
 
 def _freq_public(f: dict) -> dict:
@@ -272,14 +273,22 @@ async def _close_freq_async(freq_id: int, by_user_id: int | None) -> dict:
 
 @app.route("/api/frequencies/<int:freq_id>/lock", methods=["POST"])
 def lock_frequency(freq_id: int):
-    result = _run_coro(_lock_freq_async(freq_id))
+    data = request.get_json(force=True, silent=True) or {}
+    locked = data.get("locked")
+    if not isinstance(locked, bool):
+        return jsonify({"detail": "locked (true/false) requis"}), 400
+    try:
+        # Le site attend 15 s au maximum : on répond avant
+        result = _run_coro(_lock_freq_async(freq_id, locked, data.get("by_user_id")), timeout=12)
+    except concurrent.futures.TimeoutError:
+        return jsonify({"detail": "Discord met trop de temps à répondre"}), 504
     if result.get("error"):
         return jsonify({"detail": result["error"]}), result.get("status", 400)
     return jsonify(result)
 
 
-async def _lock_freq_async(freq_id: int) -> dict:
-    from cogs.frequencies import _toggle_lock_frequency
+async def _lock_freq_async(freq_id: int, locked: bool, by_user_id) -> dict:
+    from cogs.frequencies import LockError, _set_frequency_lock
 
     freq = await db.get_frequency(freq_id)
     if not freq or freq.get("status") != "active":
@@ -289,10 +298,14 @@ async def _lock_freq_async(freq_id: int) -> dict:
     if guild is None:
         return {"error": "Serveur Discord introuvable", "status": 503}
 
-    updated = await _toggle_lock_frequency(guild, freq)
-    if not updated:
-        return {"error": "Échec du verrouillage", "status": 500}
-    return {"frequency": _freq_public(updated)}
+    try:
+        await _set_frequency_lock(guild, freq, locked)
+    except LockError as e:
+        log.warning("Verrouillage site %s : %s", freq_id, e)
+        return {"error": str(e), "status": 500}
+    log.info("Fréquence %s %s depuis le site par %s", freq_id,
+             "verrouillée" if locked else "déverrouillée", by_user_id or "?")
+    return {"ok": True, "locked": locked}
 
 
 # ---------- Fermeture côté Discord -> libère la position sur le site ----------

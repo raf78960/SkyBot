@@ -133,6 +133,7 @@ async def setup_hook():
         "cogs.absences",
         "cogs.role_guide",
         "cogs.site_outbox",
+        "cogs.site_stats",
     ):
         try:
             await bot.load_extension(ext)

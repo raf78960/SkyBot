@@ -188,7 +188,7 @@ def _freq_embed(freq: dict, voice_channel: discord.VoiceChannel | None = None) -
         value=(
             "✏️ **Renommer** — modifier le nom de la fréquence (et du vocal)\n"
             "✈️ **ICAO** — changer le code aéroport\n"
-            "🔒 **Verrouiller** — bloquer les connexions non-ATC\n"
+            "🔒 **Verrouiller** — empêcher les Pilotes et ATC de se connecter\n"
             "🛑 **Fermer** — clôturer, annoncer et **supprimer** vocal + texte"
         ),
         inline=False,
@@ -991,113 +991,63 @@ async def _close_frequency_full(
     return deleted_voice, deleted_text
 
 
-async def _toggle_lock_frequency(guild: discord.Guild, freq: dict) -> dict | None:
-    """Bascule verrouillage d'une fréquence active. Retourne le dict mis à jour.
+class LockError(Exception):
+    """Le salon n'a pas pu être verrouillé / déverrouillé."""
 
-    Verrouillé :
-    - rôles configurés (freq_lock_deny_role_ids) : view+connect = False sur le vocal
-    - salon texte : visible uniquement staff + ATC (+ bot)
-    - ATC / staff restent autorisés
+
+async def _lock_roles(guild: discord.Guild) -> list[discord.Role]:
+    """Rôles Pilote et ATC (configurés, sinon retrouvés par leur nom exact)."""
+    conf = await db.get_guild_config(guild.id) or {}
+    found: list[discord.Role] = []
+    for configured, names, label in (
+        (conf.get("pilote_role_id"), ("pilote", "pilotes"), "Pilote"),
+        (ATC_ROLE_ID, ("atc",), "ATC"),
+    ):
+        role = guild.get_role(int(configured)) if configured else None
+        if role is None:
+            role = next(
+                (r for r in guild.roles
+                 if " ".join(re.sub(r"[^a-z]", " ", r.name.lower()).split()) in names),
+                None,
+            )
+        if role is None:
+            raise LockError(f"Rôle {label} introuvable (configure-le).")
+        found.append(role)
+    return found
+
+
+async def _set_frequency_lock(guild: discord.Guild, freq: dict, locked: bool) -> dict:
+    """Verrouillé : « Se connecter » refusé aux rôles Pilote et ATC. Déverrouillé : autorisé.
+
+    Aucune autre permission n'est modifiée (ni « Parler ») : les personnes déjà dans le vocal y restent.
     """
+    voice = guild.get_channel(freq["voice_channel_id"])
+    if not isinstance(voice, discord.VoiceChannel):
+        raise LockError("Salon vocal introuvable.")
+    for role in await _lock_roles(guild):
+        overwrite = voice.overwrites_for(role)
+        overwrite.connect = not locked
+        try:
+            await voice.set_permissions(
+                role,
+                overwrite=overwrite,
+                reason="Fréquence verrouillée" if locked else "Fréquence déverrouillée",
+            )
+        except discord.HTTPException as e:
+            raise LockError(f"Discord a refusé la modification du rôle {role.name} : {e}") from e
+    await db.update_frequency(freq["id"], locked=1 if locked else 0)
+    return await db.get_frequency(freq["id"])
+
+
+async def _toggle_lock_frequency(guild: discord.Guild, freq: dict) -> dict | None:
+    """Bascule le verrouillage d'une fréquence active (boutons Discord)."""
     if not freq or freq.get("status") != "active":
         return None
-    new_locked = 0 if freq.get("locked") else 1
-    await db.update_frequency(freq["id"], locked=new_locked)
-    freq = await db.get_frequency(freq["id"])
-    if not freq:
+    try:
+        return await _set_frequency_lock(guild, freq, not freq.get("locked"))
+    except LockError as e:
+        log.warning("Verrouillage fréquence %s : %s", freq.get("id"), e)
         return None
-
-    conf = await db.get_guild_config(guild.id) or {}
-    deny_ids = db.parse_id_list(conf.get("freq_lock_deny_role_ids"))
-    staff_role = None
-    if conf.get("staff_role_id"):
-        staff_role = guild.get_role(conf["staff_role_id"])
-    atc_role = guild.get_role(ATC_ROLE_ID) if ATC_ROLE_ID else None
-
-    voice = guild.get_channel(freq["voice_channel_id"])
-    if voice and isinstance(voice, discord.VoiceChannel):
-        try:
-            overwrites = dict(voice.overwrites)
-            default = overwrites.get(guild.default_role) or discord.PermissionOverwrite()
-            if new_locked:
-                default.connect = False
-                overwrites[guild.default_role] = default
-                for rid in deny_ids:
-                    role = guild.get_role(rid)
-                    if role:
-                        overwrites[role] = discord.PermissionOverwrite(
-                            view_channel=False, connect=False
-                        )
-                if atc_role:
-                    overwrites[atc_role] = discord.PermissionOverwrite(
-                        view_channel=True, connect=True, speak=True
-                    )
-                if staff_role:
-                    overwrites[staff_role] = discord.PermissionOverwrite(
-                        view_channel=True, connect=True, speak=True
-                    )
-                overwrites[guild.me] = discord.PermissionOverwrite(
-                    view_channel=True, connect=True, speak=True, manage_channels=True
-                )
-            else:
-                default.connect = True
-                overwrites[guild.default_role] = default
-                for rid in deny_ids:
-                    role = guild.get_role(rid)
-                    if role and role in overwrites:
-                        # Retirer le deny explicite au déverrouillage
-                        try:
-                            del overwrites[role]
-                        except KeyError:
-                            pass
-            await voice.edit(overwrites=overwrites)
-        except discord.HTTPException:
-            pass
-
-    # Salon texte : verrouillé → visible seulement staff + ATC (+ bot)
-    text_ch = None
-    if freq.get("text_channel_id"):
-        text_ch = guild.get_channel(freq["text_channel_id"])
-    if text_ch and isinstance(text_ch, discord.TextChannel):
-        try:
-            text_ow = dict(text_ch.overwrites)
-            if new_locked:
-                text_ow[guild.default_role] = discord.PermissionOverwrite(
-                    view_channel=False
-                )
-                for rid in deny_ids:
-                    role = guild.get_role(rid)
-                    if role:
-                        text_ow[role] = discord.PermissionOverwrite(view_channel=False)
-                if staff_role:
-                    text_ow[staff_role] = discord.PermissionOverwrite(
-                        view_channel=True, send_messages=True, read_message_history=True
-                    )
-                text_ow[guild.me] = discord.PermissionOverwrite(
-                    view_channel=True, send_messages=True, manage_channels=True,
-                    manage_messages=True, read_message_history=True,
-                )
-                # Les ATC gardent l'accès texte si rôle ATC configuré
-                if atc_role:
-                    text_ow[atc_role] = discord.PermissionOverwrite(
-                        view_channel=True, send_messages=True, read_message_history=True
-                    )
-            else:
-                # Restaurer une visibilité plus ouverte (default view True si catégorie le permet)
-                text_ow[guild.default_role] = discord.PermissionOverwrite(
-                    view_channel=True
-                )
-                for rid in deny_ids:
-                    role = guild.get_role(rid)
-                    if role and role in text_ow:
-                        try:
-                            del text_ow[role]
-                        except KeyError:
-                            pass
-            await text_ch.edit(overwrites=text_ow)
-        except discord.HTTPException:
-            pass
-    return freq
 
 
 def build_admin_freq_embed(guild: discord.Guild, freqs: list[dict]) -> discord.Embed:
@@ -1198,7 +1148,10 @@ class FrequencyView(discord.ui.View):
 
         freq = await _toggle_lock_frequency(interaction.guild, freq)
         if not freq:
-            await interaction.response.send_message("Fréquence inactive.", ephemeral=True)
+            await interaction.response.send_message(
+                "❌ Impossible de modifier le verrouillage (rôles Pilote / ATC, permissions du bot).",
+                ephemeral=True,
+            )
             return
         new_locked = bool(freq.get("locked"))
         voice = interaction.guild.get_channel(freq["voice_channel_id"])

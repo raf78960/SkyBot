@@ -99,7 +99,7 @@ async def build_config_embed(guild: discord.Guild) -> discord.Embed:
         f"{_ok(conf.get('freq_ping_role_id'))} **Rôle ping freq** : {_mention_role(guild, conf.get('freq_ping_role_id'))}",
         f"{_ok(conf.get('freq_log_channel_id'))} **Logs fréquences** : {_mention_channel(guild, conf.get('freq_log_channel_id'))}",
         f"{_ok(conf.get('gerant_atc_role_id'))} **Rôle Gérant ATC** : {_mention_role(guild, conf.get('gerant_atc_role_id'))}",
-        f"{_ok(conf.get('freq_lock_deny_role_ids'))} **Rôles bloqués au verrouillage** : {_mention_role(guild, conf.get('freq_lock_deny_role_ids'))}",
+        f"{_ok(conf.get('pilote_role_id'))} **Rôle Pilote (verrouillage)** : {_mention_role(guild, conf.get('pilote_role_id'))}",
         f"{_ok(conf.get('atc_planning_mod_channel_id'))} **Salon validation modifs planning** : {_mention_channel(guild, conf.get('atc_planning_mod_channel_id'))}",
     ]
     embed.add_field(name="📡 Fréquences ATC", value="\n".join(freq_lines), inline=False)
@@ -313,7 +313,7 @@ SECTION_OPTIONS: dict[str, list[tuple]] = {
         ("Rôle ping freq", "role", db.set_freq_ping_role, None),
         ("Logs fréquences", "channel", db.set_freq_log_channel, None),
         ("Rôle(s) Gérant ATC", "role_multi", db.set_gerant_atc_role, None),
-        ("Rôles bloqués au verrouillage", "role_multi", db.set_freq_lock_deny_roles, None),
+        ("Rôle Pilote (verrouillage)", "role", db.set_pilote_role, None),
         ("Salon validation modifs planning", "channel", db.set_atc_planning_mod_channel, None),
         ("Salon validations ATC", "channel", db.set_validation_atc_channel, None),
         ("Rôle Responsable ATC", "role", db.set_responsable_atc_role, None),

@@ -480,7 +480,15 @@ class SiteOutbox(commands.Cog):
 
         sent_msg = None
         try:
-            if member:
+            if member and mtype == "mp":
+                embed = discord.Embed(
+                    title=str(payload.get("title") or "SkyCommunity")[:256],
+                    description=str(payload.get("body") or text)[:4000],
+                    color=0x1E90FF,
+                    url=msg.get("url"),
+                )
+                sent_msg = await member.send(embed=embed)
+            elif member:
                 sent_msg = await member.send(text[:2000])
             elif channel and isinstance(channel, (discord.TextChannel, discord.Thread)):
                 embed = None

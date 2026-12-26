@@ -56,6 +56,7 @@ async def init_db():
             ("absence_ping_role_ids", "TEXT"),
             ("callsign_manager_role_id", "INTEGER"),
             ("validation_atc_channel_id", "INTEGER"),
+            ("pilote_role_id", "INTEGER"),
             ("responsable_atc_role_id", "TEXT"),
             ("admin_role_id", "TEXT"),
             ("role_guide_channel_id", "INTEGER"),
@@ -336,6 +337,7 @@ async def init_db():
             ("absence_ping_role_ids", "TEXT"),
             ("callsign_manager_role_id", "INTEGER"),
             ("validation_atc_channel_id", "INTEGER"),
+            ("pilote_role_id", "INTEGER"),
             ("responsable_atc_role_id", "TEXT"),
             ("admin_role_id", "TEXT"),
             ("role_guide_channel_id", "INTEGER"),
@@ -534,6 +536,11 @@ async def set_validation_atc_channel(guild_id: int, channel_id: int):
 
 async def set_responsable_atc_role(guild_id: int, role_id):
     await _upsert_guild_field(guild_id, "responsable_atc_role_id", _ids_to_storage(role_id))
+
+
+async def set_pilote_role(guild_id: int, role_id: int):
+    """Rôle Pilote (bloqué au verrouillage d'une fréquence)."""
+    await _upsert_guild_field(guild_id, "pilote_role_id", role_id)
 
 
 async def set_admin_role(guild_id: int, role_id):
