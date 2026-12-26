@@ -605,10 +605,15 @@ class AtisCog(commands.Cog):
         """Attend le chiffrement vocal Discord (DAVE) : avant, personne n'entend le son envoyé."""
         connection = voice_client._connection
         loop = asyncio.get_running_loop()
-        end = loop.time() + timeout
-        while loop.time() < end:
-            if voice_client.is_connected() and (not connection.dave_protocol_version or connection.can_encrypt):
-                return
+        start = loop.time()
+        while loop.time() < start + timeout:
+            if voice_client.is_connected():
+                if connection.can_encrypt:
+                    return
+                # La version DAVE vaut 0 juste après la connexion : on laisse 5 s à Discord avant de conclure
+                # que le salon n'est pas chiffré (sinon le début, voire tout l'ATIS, part en clair et est ignoré).
+                if not connection.dave_protocol_version and loop.time() - start >= 5:
+                    return
             await asyncio.sleep(0.2)
         raise RuntimeError(
             "Le chiffrement vocal Discord (DAVE) ne s'est pas établi, l'ATIS serait inaudible. "
@@ -883,6 +888,13 @@ class AtisCog(commands.Cog):
                         except discord.HTTPException:
                             pass
                     await self._wait_voice_encryption(voice_client)
+                    # Micro coupé par un modérateur : le bot « joue » mais personne n'entend rien
+                    if me.voice and (me.voice.mute or (me.voice.suppress and not isinstance(voice_channel, discord.StageChannel))):
+                        raise RuntimeError(
+                            "Le micro du bot est coupé sur le serveur (clic droit sur le bot → décocher « Rendre muet »)."
+                        )
+                    state = voice_client._connection
+                    self.log(f"Vocal {icao} : DAVE v{state.dave_protocol_version}, chiffrement prêt={state.can_encrypt}")
                     await asyncio.sleep(1)  # évite que le début soit coupé
                     if voice_client.is_playing():
                         voice_client.stop()

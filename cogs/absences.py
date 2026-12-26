@@ -20,7 +20,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import database as db
-from cogs.validation import validation_roles
+from cogs.validation import _clean, validation_roles
 from config import TIMEZONE
 
 log = logging.getLogger(__name__)
@@ -59,6 +59,8 @@ async def _apply_temp_role(guild: discord.Guild, user_id: int, conf: dict, add: 
     """Donne ou retire le rôle « Absent ». Retourne None si c'est fait, sinon la raison de l'échec."""
     role_id = conf.get("absence_temp_role_id")
     role = guild.get_role(int(role_id)) if role_id else None
+    if role is None:  # pas configuré : on retrouve le rôle par son nom
+        role = next((r for r in guild.roles if not r.managed and _clean(r.name) in ("absent", "absence", "en absence")), None)
     if role is None:
         return "Le rôle temporaire « Absent » n'est pas configuré (/config-panel → Absences)."
     member = await _get_member(guild, user_id)

@@ -147,12 +147,14 @@ class SiteOutbox(commands.Cog):
         self.bot = bot
         if SITE_API_URL and SITE_API_SECRET:
             self.poll_outbox.start()
+            self.sync_absences.start()
             log.info("SiteOutbox: polling %s/bot/outbox toutes les 30 s", SITE_API_URL)
         else:
             log.warning("SiteOutbox désactivé (SITE_API_URL / SITE_API_SECRET manquants)")
 
     def cog_unload(self):
         self.poll_outbox.cancel()
+        self.sync_absences.cancel()
 
     @tasks.loop(seconds=30)
     async def poll_outbox(self):
@@ -161,7 +163,10 @@ class SiteOutbox(commands.Cog):
         try:
             messages = await self._fetch_outbox()
             for msg in messages:
-                await self._handle(msg)
+                try:
+                    await self._handle(msg)
+                except Exception:  # un message en erreur ne doit pas bloquer les suivants
+                    log.exception("outbox %s", msg.get("id"))
         except aiohttp.ClientConnectorError:
             # Site non démarré (port 8001 fermé) — silencieux, on retentera
             log.debug("Site injoignable (%s) — outbox ignorée", SITE_API_URL)
@@ -171,6 +176,66 @@ class SiteOutbox(commands.Cog):
     @poll_outbox.before_loop
     async def before_poll(self):
         await self.bot.wait_until_ready()
+
+    @tasks.loop(minutes=2)
+    async def sync_absences(self):
+        """Recale les rôles « Absent » sur les absences du site, même si un message a été manqué."""
+        try:
+            await self._reconcile_absences()
+        except aiohttp.ClientConnectorError:
+            log.debug("Site injoignable — absences non synchronisées")
+        except Exception:
+            log.exception("Synchronisation des absences du site")
+
+    @sync_absences.before_loop
+    async def before_sync(self):
+        await self.bot.wait_until_ready()
+
+    async def _reconcile_absences(self):
+        import database as db
+        from datetime import timedelta
+        from cogs.absences import _today, refresh_member_absence
+
+        guild = await self._guild()
+        if not guild:
+            return
+        headers = {"Authorization": f"Bearer {SITE_API_SECRET}", "User-Agent": "SkyCommunityBot/1.0",
+                   "ngrok-skip-browser-warning": "true"}
+        async with aiohttp.ClientSession() as session:
+            async with session.get(f"{SITE_API_URL}/bot/absences", headers=headers,
+                                   timeout=aiohttp.ClientTimeout(total=20)) as resp:
+                if resp.status != 200:
+                    log.warning("absences du site : HTTP %s", resp.status)
+                    return
+                rows = await resp.json()
+
+        today = _today().isoformat()
+        yesterday = (_today() - timedelta(days=1)).isoformat()
+        wanted = {(int(r["discord_id"]), r["start"]) for r in rows if r["active"]}
+        local = {(a["user_id"], a["start_date"]): a for a in await db.list_active_absences(guild.id)}
+        changed: set[int] = set()
+        for r in rows:
+            uid, start, end = int(r["discord_id"]), r["start"], r["end"]
+            row = local.get((uid, start))
+            if not r["active"]:  # annulée, refusée ou terminée plus tôt
+                if row and (uid, start) not in wanted and row["end_date"] >= today:
+                    await db.update_absence_dates(row["id"], start, yesterday)
+                    changed.add(uid)
+            elif end >= today:
+                if row:
+                    if row["end_date"] != end:
+                        await db.update_absence_dates(row["id"], start, end)
+                        changed.add(uid)
+                # terminée avec /absence-fin sur Discord : on ne la recrée pas
+                elif not await db.was_absence_cancelled(guild.id, uid, start, end):
+                    await db.create_absence(guild_id=guild.id, user_id=uid,
+                                            motif=(r.get("reason") or "Absence déclarée sur le site")[:500],
+                                            start_date=start, end_date=end)
+                    changed.add(uid)
+        for uid in changed:
+            error = await refresh_member_absence(guild, uid)
+            if error:
+                log.warning("Rôle Absent (%s) : %s", uid, error)
 
     @commands.Cog.listener()
     async def on_interaction(self, interaction: discord.Interaction):
@@ -196,7 +261,7 @@ class SiteOutbox(commands.Cog):
 
 
     async def _fetch_outbox(self) -> list[dict]:
-        url = f"{SITE_API_URL}/bot/outbox?limit=50"
+        url = f"{SITE_API_URL}/bot/outbox?limit=200"
         headers = {
             "Authorization": f"Bearer {SITE_API_SECRET}",
             "User-Agent": "SkyCommunityBot/1.0",
@@ -457,6 +522,8 @@ class SiteOutbox(commands.Cog):
 
         if is_validation:
             channel = await validation_channel(await self._guild())
+            if channel is None and CHANNEL_RESP_ATC:
+                channel = self.bot.get_channel(CHANNEL_RESP_ATC)
             if channel is None:
                 # Pas confirmé : le site le redonnera, la demande partira dès que le salon sera configuré
                 log.warning("Salon des validations ATC non configuré (/config-panel → Fréquences ATC)")
@@ -467,8 +534,11 @@ class SiteOutbox(commands.Cog):
                 try:
                     user = await self.bot.fetch_user(int(did))
                     member = user
-                except Exception:
+                except discord.NotFound:
                     log.warning("membre introuvable %s", did)
+                except discord.HTTPException as e:  # panne passagère : le message sera repris
+                    log.warning("membre %s indisponible : %s", did, e)
+                    return
         elif target == "annonces":
             channel = await self._resolve_annonces_channel()
         elif target == "responsables_pilotes" and CHANNEL_RESP_PILOTES:
@@ -581,7 +651,7 @@ class SiteOutbox(commands.Cog):
                 await self._confirm(mid)
                 return
         except discord.Forbidden:
-            log.warning("Impossible d'envoyer (Forbidden) target=%s", target)
+            log.warning("Impossible d'envoyer (MP fermés ou permission manquante) target=%s id=%s", target, msg.get("discord_id"))
             await self._confirm(mid)
             return
         except Exception as e:

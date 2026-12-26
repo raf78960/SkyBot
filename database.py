@@ -2252,6 +2252,16 @@ async def list_active_absences(guild_id: int | None = None):
         return [dict(r) for r in rows]
 
 
+async def was_absence_cancelled(guild_id: int, user_id: int, start_date: str, end_date: str) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "SELECT 1 FROM absences WHERE guild_id = ? AND user_id = ? AND start_date = ? AND end_date = ? "
+            "AND status = 'cancelled'",
+            (guild_id, user_id, start_date, end_date),
+        )
+        return await cur.fetchone() is not None
+
+
 async def cancel_absence(absence_id: int):
     now = datetime.now(timezone.utc).isoformat()
     async with aiosqlite.connect(DB_PATH) as db:
