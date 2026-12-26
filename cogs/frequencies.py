@@ -394,7 +394,7 @@ async def _create_frequency_core(
     if text_category is None:
         text_category = category  # fallback : même catégorie que les vocaux
 
-    # Permissions = celles de la catégorie respective + bot / créateur ATC
+    # Permissions = celles de la catégorie respective + bot (aucun ajout nominatif de l'ATC)
     if category is not None:
         overwrites = dict(category.overwrites)
     else:
@@ -414,18 +414,10 @@ async def _create_frequency_core(
     overwrites[guild.me] = discord.PermissionOverwrite(
         connect=True, speak=True, manage_channels=True, view_channel=True
     )
-    overwrites[atc_member] = discord.PermissionOverwrite(
-        connect=True, speak=True, manage_channels=True, view_channel=True
-    )
     text_overwrites[guild.me] = discord.PermissionOverwrite(
         view_channel=True, send_messages=True, manage_channels=True,
         manage_messages=True, read_message_history=True,
     )
-    text_overwrites[atc_member] = discord.PermissionOverwrite(
-        view_channel=True, send_messages=True, manage_channels=True,
-        read_message_history=True,
-    )
-
     try:
         voice = await guild.create_voice_channel(
             name=voice_name,
@@ -1004,8 +996,8 @@ async def _toggle_lock_frequency(guild: discord.Guild, freq: dict) -> dict | Non
 
     Verrouillé :
     - rôles configurés (freq_lock_deny_role_ids) : view+connect = False sur le vocal
-    - salon texte : visible uniquement créateur + staff (+ bot)
-    - ATC / staff / créateur restent autorisés
+    - salon texte : visible uniquement staff + ATC (+ bot)
+    - ATC / staff restent autorisés
     """
     if not freq or freq.get("status") != "active":
         return None
@@ -1021,7 +1013,6 @@ async def _toggle_lock_frequency(guild: discord.Guild, freq: dict) -> dict | Non
     if conf.get("staff_role_id"):
         staff_role = guild.get_role(conf["staff_role_id"])
     atc_role = guild.get_role(ATC_ROLE_ID) if ATC_ROLE_ID else None
-    creator = guild.get_member(freq["atc_user_id"]) if freq.get("atc_user_id") else None
 
     voice = guild.get_channel(freq["voice_channel_id"])
     if voice and isinstance(voice, discord.VoiceChannel):
@@ -1045,10 +1036,6 @@ async def _toggle_lock_frequency(guild: discord.Guild, freq: dict) -> dict | Non
                     overwrites[staff_role] = discord.PermissionOverwrite(
                         view_channel=True, connect=True, speak=True
                     )
-                if creator:
-                    overwrites[creator] = discord.PermissionOverwrite(
-                        view_channel=True, connect=True, speak=True, manage_channels=True
-                    )
                 overwrites[guild.me] = discord.PermissionOverwrite(
                     view_channel=True, connect=True, speak=True, manage_channels=True
                 )
@@ -1067,7 +1054,7 @@ async def _toggle_lock_frequency(guild: discord.Guild, freq: dict) -> dict | Non
         except discord.HTTPException:
             pass
 
-    # Salon texte : verrouillé → visible seulement créateur + staff (+ bot)
+    # Salon texte : verrouillé → visible seulement staff + ATC (+ bot)
     text_ch = None
     if freq.get("text_channel_id"):
         text_ch = guild.get_channel(freq["text_channel_id"])
@@ -1085,11 +1072,6 @@ async def _toggle_lock_frequency(guild: discord.Guild, freq: dict) -> dict | Non
                 if staff_role:
                     text_ow[staff_role] = discord.PermissionOverwrite(
                         view_channel=True, send_messages=True, read_message_history=True
-                    )
-                if creator:
-                    text_ow[creator] = discord.PermissionOverwrite(
-                        view_channel=True, send_messages=True, read_message_history=True,
-                        manage_channels=True,
                     )
                 text_ow[guild.me] = discord.PermissionOverwrite(
                     view_channel=True, send_messages=True, manage_channels=True,

@@ -389,10 +389,10 @@ class SiteOutbox(commands.Cog):
     async def _sync_site_absence(self, mtype: str, payload: dict) -> None:
         """Absence créée / acceptée / raccourcie sur le site → enregistrée côté bot.
         La boucle de cogs/absences.py donne puis retire seule le rôle « Absent » selon les dates."""
-        if mtype not in ("absence", "absence_accept", "absence_acceptee", "absence_shorten"):
+        if mtype not in ("absence", "absence_accept", "absence_acceptee", "absence_shorten", "absence_fin"):
             return
         import database as db
-        from datetime import date, datetime, timezone
+        from datetime import date, datetime
         from cogs.absences import _apply_temp_role
 
         did, start, end = payload.get("discord_id"), payload.get("start"), payload.get("end")
@@ -419,14 +419,16 @@ class SiteOutbox(commands.Cog):
                 motif=(payload.get("reason") or "Absence déclarée sur le site")[:500],
                 start_date=str(start_d), end_date=str(end_d),
             )
-        today = datetime.now(timezone.utc).date()
+        from zoneinfo import ZoneInfo
+        from config import TIMEZONE
+        today = datetime.now(ZoneInfo(TIMEZONE)).date()
         if start_d <= today <= end_d:
             await _apply_temp_role(guild, user_id, conf, add=True)
         elif end_d < today:
+            error = await _apply_temp_role(guild, user_id, conf, add=False)
             ex = await db.get_active_absence_for_user(guild.id, user_id)
-            if ex:
+            if ex and not error:
                 await db.expire_absence(ex["id"])
-            await _apply_temp_role(guild, user_id, conf, add=False)
 
     async def _validation_atc_ping_mentions(self, guild: discord.Guild | None) -> str:
         """Salon validation-ATC : ping uniquement Responsable ATC (Gérant ATC) + Admin (rôle staff)."""

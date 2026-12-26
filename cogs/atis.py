@@ -7,6 +7,7 @@ import asyncio
 import shutil
 import tempfile
 from datetime import datetime, timezone
+from importlib.metadata import PackageNotFoundError, version
 
 import discord
 from discord import app_commands
@@ -463,6 +464,18 @@ def ensure_voice_dependencies():
             "La lecture vocale Discord nécessite la bibliothèque `davey`. "
             "Installe-la avec `pip install davey`."
         )
+    # davey 0.2 + discord.py 2.7.1 : le bot « parle » mais personne ne l'entend
+    # (chiffrement vocal DAVE jamais appliqué, aucune erreur levée).
+    try:
+        davey_version = version("davey")
+    except PackageNotFoundError:
+        return
+    major_minor = tuple(int(x) for x in davey_version.split(".")[:2])
+    if major_minor >= (0, 2) and discord.__version__.startswith("2.7."):
+        raise RuntimeError(
+            f"davey {davey_version} rend le bot inaudible avec discord.py {discord.__version__}. "
+            'Lance `pip install "davey>=0.1.7,<0.2"` puis redémarre le bot.'
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -811,9 +824,9 @@ class AtisCog(commands.Cog):
                     if not os.path.exists(filename) or os.path.getsize(filename) < 1000:
                         raise RuntimeError("Fichier audio TTS vide (gTTS injoignable ?).")
 
-                    # Vérifie que FFmpeg sait décoder le fichier (sinon lecture silencieuse)
+                    # Vérifie que FFmpeg sait décoder le fichier et l'encoder en Opus (sinon lecture silencieuse)
                     proc = await asyncio.create_subprocess_exec(
-                        ffmpeg_path, "-v", "error", "-i", filename, "-f", "null", "-",
+                        ffmpeg_path, "-v", "error", "-i", filename, "-c:a", "libopus", "-f", "null", "-",
                         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
                     )
                     _, ff_err = await proc.communicate()
