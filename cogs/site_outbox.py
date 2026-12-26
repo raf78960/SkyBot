@@ -25,6 +25,8 @@ import aiohttp
 import discord
 from discord.ext import commands, tasks
 
+from cogs.validation import is_validator, validation_channel, validation_mentions
+
 log = logging.getLogger(__name__)
 
 SITE_API_URL = os.getenv("SITE_API_URL", "").rstrip("/")
@@ -68,7 +70,7 @@ class PreopenCancelView(discord.ui.View):
     async def _staff_ok(self, interaction: discord.Interaction) -> bool:
         if not interaction.guild or not isinstance(interaction.user, discord.Member):
             return False
-        if interaction.user.guild_permissions.administrator:
+        if await is_validator(interaction.user):
             return True
         import database as db
         conf = await db.get_guild_config(interaction.guild.id) or {}
@@ -240,23 +242,6 @@ class SiteOutbox(commands.Cog):
         if ch_id:
             return guild.get_channel(ch_id)
         return None
-
-    async def _resolve_validation_atc_channel(self):
-        """Même salon que les demandes de modification de planning ATC."""
-        import database as db
-        from config import GUILD_ID
-        guild = self.bot.get_guild(GUILD_ID) if GUILD_ID else (self.bot.guilds[0] if self.bot.guilds else None)
-        if not guild:
-            return None
-        conf = await db.get_guild_config(guild.id) or {}
-        ch_id = conf.get("atc_planning_mod_channel_id")
-        if ch_id:
-            return guild.get_channel(int(ch_id))
-        # fallback: CHANNEL_RESP_ATC
-        if CHANNEL_RESP_ATC:
-            return self.bot.get_channel(CHANNEL_RESP_ATC)
-        return None
-
 
     def _controller_proxy(self, payload: dict):
         """Objet minimal avec .mention pour les embeds de frequencies.py."""
@@ -430,30 +415,6 @@ class SiteOutbox(commands.Cog):
             if ex and not error:
                 await db.expire_absence(ex["id"])
 
-    async def _validation_atc_ping_mentions(self, guild: discord.Guild | None) -> str:
-        """Salon validation-ATC : ping uniquement Responsable ATC (Gérant ATC) + Admin (rôle staff)."""
-        if not guild:
-            return ""
-        import database as db
-        from config import GERANT_ATC_ROLE_ID
-        conf = await db.get_guild_config(guild.id) or {}
-        ids: list[int] = []
-        ids += db.parse_id_list(conf.get("gerant_atc_role_id"))
-        if GERANT_ATC_ROLE_ID:
-            ids.append(GERANT_ATC_ROLE_ID)
-        ids += db.parse_id_list(conf.get("staff_role_id"))
-        mentions: list[str] = []
-        for rid in ids:
-            role = guild.get_role(int(rid))
-            if role and role.mention not in mentions:
-                mentions.append(role.mention)
-        if not mentions:  # repli : par nom de rôle
-            for role in guild.roles:
-                n = role.name.lower()
-                if "responsable atc" in n or "gérant atc" in n or "gerant atc" in n or n in ("admin", "administrateur"):
-                    mentions.append(role.mention)
-        return " ".join(mentions)
-
     async def _handle(self, msg: dict[str, Any]) -> None:
         mid = msg.get("id")
         if not mid:
@@ -493,8 +454,16 @@ class SiteOutbox(commands.Cog):
 
         channel = None
         member = None
+        # Demandes à valider par les responsables ATC → salon dédié
+        is_validation = target == "validation_atc" or (
+            target == "responsables_atc"
+            and (mtype == "activite_demande"
+                 or (mtype == "absence_demande" and "atc" in (payload.get("kinds") or [])))
+        )
 
-        if target == "membre":
+        if is_validation:
+            channel = await validation_channel(await self._guild())
+        elif target == "membre":
             did = msg.get("discord_id")
             if did:
                 try:
@@ -504,8 +473,6 @@ class SiteOutbox(commands.Cog):
                     log.warning("membre introuvable %s", did)
         elif target == "annonces":
             channel = await self._resolve_annonces_channel()
-        elif target == "validation_atc":
-            channel = await self._resolve_validation_atc_channel()
         elif target == "responsables_pilotes" and CHANNEL_RESP_PILOTES:
             channel = self.bot.get_channel(CHANNEL_RESP_PILOTES)
         elif target == "responsables_atc" and CHANNEL_RESP_ATC:
@@ -556,9 +523,8 @@ class SiteOutbox(commands.Cog):
                 # Demande d'annulation pré-ouverture → embed (contrôleur) + ping freq
                 if mtype == "preouverture_demande_annulation":
                     embed = self._freq_embed_from_payload(mtype, payload)
-                    pings = await self._freq_ping_mentions(guild)
-                    content = pings if pings else None
-                    allowed = discord.AllowedMentions(roles=True, users=True)
+                    content = await validation_mentions(guild) or None
+                    allowed = discord.AllowedMentions(roles=True, users=False)
                     pre_id = str(payload.get("id") or "")
                     view = PreopenCancelView(pre_id) if pre_id else None
                     if embed is not None:
@@ -589,9 +555,9 @@ class SiteOutbox(commands.Cog):
                     if pings:
                         allowed = discord.AllowedMentions(roles=True, users=True)
 
-                if target == "validation_atc":
-                    # Ce salon ne ping QUE Responsable ATC + Admin (pas le rôle fréquences)
-                    vp = await self._validation_atc_ping_mentions(guild)
+                if is_validation:
+                    # Ce salon ne ping QUE Responsable ATC + Admin
+                    vp = await validation_mentions(guild)
                     allowed = discord.AllowedMentions(roles=True, users=False)
                     if embed is not None:
                         content = vp or None

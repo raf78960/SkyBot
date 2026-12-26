@@ -17,6 +17,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import database as db
+from cogs.validation import is_validator, validation_channel, validation_mentions
 from config import TIMEZONE
 
 try:
@@ -746,19 +747,12 @@ class ModifySlotModal(discord.ui.Modal, title="Modifier un créneau ATC"):
             )
             return
 
-        conf = await db.get_guild_config(interaction.guild_id) or {}
-        mod_ch_id = conf.get("atc_planning_mod_channel_id")
-        if not mod_ch_id:
-            await interaction.response.send_message(
-                "❌ Salon de validation des modifications non configuré "
-                "(panel config → Fréquences → Salon validation modifs planning).",
-                ephemeral=True,
-            )
-            return
-        mod_ch = interaction.guild.get_channel(int(mod_ch_id))
+        mod_ch = await validation_channel(interaction.guild)
         if not mod_ch:
             await interaction.response.send_message(
-                "❌ Salon de validation introuvable.", ephemeral=True
+                "❌ Salon de validation non configuré "
+                "(panel config → Fréquences ATC → Salon validations ATC).",
+                ephemeral=True,
             )
             return
 
@@ -795,18 +789,13 @@ class ModifySlotModal(discord.ui.Modal, title="Modifier un créneau ATC"):
             ),
             inline=True,
         )
-        embed.set_footer(text=f"mod_id={mod_id} · En attente Admin / Gérant ATC")
+        embed.set_footer(text=f"mod_id={mod_id} · En attente Admin / Responsable ATC")
 
         view = PlanningModerationView(mod_id)
         self.bot.add_view(view)
         try:
-            ping_ids = set(db.parse_id_list(conf.get("gerant_atc_role_id")))
-            ping_ids |= set(db.parse_id_list(conf.get("staff_role_id")))
-            if GERANT_ATC_ROLE_ID:
-                ping_ids.add(GERANT_ATC_ROLE_ID)
-            ping_roles = [r for r in (interaction.guild.get_role(i) for i in ping_ids) if r]
             msg = await mod_ch.send(
-                content=" ".join(r.mention for r in ping_roles) or None,
+                content=await validation_mentions(interaction.guild) or None,
                 embed=embed,
                 view=view,
                 allowed_mentions=discord.AllowedMentions(roles=True, users=False),
@@ -820,7 +809,7 @@ class ModifySlotModal(discord.ui.Modal, title="Modifier un créneau ATC"):
 
         await interaction.response.send_message(
             "✅ Demande de modification envoyée. Le créneau affiché reste **inchangé** "
-            "jusqu'à validation par un Admin ou Gérant ATC.",
+            "jusqu'à validation par un Admin ou Responsable ATC.",
             ephemeral=True,
         )
 
@@ -849,7 +838,7 @@ class PlanningModerationView(discord.ui.View):
         self.add_item(refuse)
 
     async def _approve(self, interaction: discord.Interaction):
-        if not await _can_manage_planning(interaction):
+        if not (await _can_manage_planning(interaction) or await is_validator(interaction.user)):
             await interaction.response.send_message(
                 "❌ Réservé aux administrateurs et Gérants ATC.", ephemeral=True
             )
@@ -895,7 +884,7 @@ class PlanningModerationView(discord.ui.View):
         await interaction.followup.send("✅ Modification validée et planning mis à jour.", ephemeral=True)
 
     async def _refuse(self, interaction: discord.Interaction):
-        if not await _can_manage_planning(interaction):
+        if not (await _can_manage_planning(interaction) or await is_validator(interaction.user)):
             await interaction.response.send_message(
                 "❌ Réservé aux administrateurs et Gérants ATC.", ephemeral=True
             )

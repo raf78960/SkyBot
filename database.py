@@ -55,6 +55,9 @@ async def init_db():
             ("absence_panel_message_id", "INTEGER"),
             ("absence_ping_role_ids", "TEXT"),
             ("callsign_manager_role_id", "INTEGER"),
+            ("validation_atc_channel_id", "INTEGER"),
+            ("responsable_atc_role_id", "TEXT"),
+            ("admin_role_id", "TEXT"),
             ("role_guide_channel_id", "INTEGER"),
             ("role_guide_message_ids", "TEXT"),
         ]:
@@ -332,6 +335,9 @@ async def init_db():
             ("absence_panel_message_id", "INTEGER"),
             ("absence_ping_role_ids", "TEXT"),
             ("callsign_manager_role_id", "INTEGER"),
+            ("validation_atc_channel_id", "INTEGER"),
+            ("responsable_atc_role_id", "TEXT"),
+            ("admin_role_id", "TEXT"),
             ("role_guide_channel_id", "INTEGER"),
             ("role_guide_message_ids", "TEXT"),
         ]:
@@ -519,6 +525,19 @@ async def set_freq_lock_deny_roles(guild_id: int, role_id):
 async def set_atc_planning_mod_channel(guild_id: int, channel_id: int):
     """Salon staff pour valider les modifications de créneaux planning ATC."""
     await _upsert_guild_field(guild_id, "atc_planning_mod_channel_id", channel_id)
+
+
+async def set_validation_atc_channel(guild_id: int, channel_id: int):
+    """Salon dédié aux demandes de validation des responsables ATC."""
+    await _upsert_guild_field(guild_id, "validation_atc_channel_id", channel_id)
+
+
+async def set_responsable_atc_role(guild_id: int, role_id):
+    await _upsert_guild_field(guild_id, "responsable_atc_role_id", _ids_to_storage(role_id))
+
+
+async def set_admin_role(guild_id: int, role_id):
+    await _upsert_guild_field(guild_id, "admin_role_id", _ids_to_storage(role_id))
 
 
 async def set_absence_roles(guild_id: int, role_id):

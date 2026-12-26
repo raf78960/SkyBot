@@ -103,6 +103,15 @@ async def build_config_embed(guild: discord.Guild) -> discord.Embed:
         f"{_ok(conf.get('atc_planning_mod_channel_id'))} **Salon validation modifs planning** : {_mention_channel(guild, conf.get('atc_planning_mod_channel_id'))}",
     ]
     embed.add_field(name="📡 Fréquences ATC", value="\n".join(freq_lines), inline=False)
+    embed.add_field(
+        name="✅ Validations ATC",
+        value="\n".join([
+            f"{_ok(conf.get('validation_atc_channel_id'))} **Salon validations ATC** : {_mention_channel(guild, conf.get('validation_atc_channel_id'))}",
+            f"{_ok(conf.get('responsable_atc_role_id'))} **Rôle Responsable ATC** : {_mention_role(guild, conf.get('responsable_atc_role_id'))}",
+            f"{_ok(conf.get('admin_role_id'))} **Rôle Administrateur** : {_mention_role(guild, conf.get('admin_role_id'))}",
+        ]),
+        inline=False,
+    )
 
     # --- Plans de vol ---
     fp_lines = [
@@ -306,6 +315,9 @@ SECTION_OPTIONS: dict[str, list[tuple]] = {
         ("Rôle(s) Gérant ATC", "role_multi", db.set_gerant_atc_role, None),
         ("Rôles bloqués au verrouillage", "role_multi", db.set_freq_lock_deny_roles, None),
         ("Salon validation modifs planning", "channel", db.set_atc_planning_mod_channel, None),
+        ("Salon validations ATC", "channel", db.set_validation_atc_channel, None),
+        ("Rôle Responsable ATC", "role", db.set_responsable_atc_role, None),
+        ("Rôle Administrateur", "role", db.set_admin_role, None),
     ],
     "flightplans": [
         ("Canal plans de vol", "channel", db.set_flightplan_channel, None),
