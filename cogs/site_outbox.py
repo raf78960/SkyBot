@@ -377,8 +377,8 @@ class SiteOutbox(commands.Cog):
         if mtype not in ("absence", "absence_accept", "absence_acceptee", "absence_shorten", "absence_fin"):
             return
         import database as db
-        from datetime import date, datetime
-        from cogs.absences import _apply_temp_role
+        from datetime import date
+        from cogs.absences import refresh_member_absence
 
         did, start, end = payload.get("discord_id"), payload.get("start"), payload.get("end")
         if not (did and start and end):
@@ -386,34 +386,28 @@ class SiteOutbox(commands.Cog):
             return
         try:
             user_id = int(did)
-            start_d = date.fromisoformat(str(start)[:10])
-            end_d = date.fromisoformat(str(end)[:10])
+            start_s = date.fromisoformat(str(start)[:10]).isoformat()
+            end_s = date.fromisoformat(str(end)[:10]).isoformat()
         except (TypeError, ValueError):
             return
         guild = await self._guild()
         if not guild:
             return
-        conf = await db.get_guild_config(guild.id) or {}
-        existing = await db.get_active_absence_for_user(guild.id, user_id)
+        # Un membre peut avoir plusieurs absences : on ne modifie que celle qui est concernée
+        rows = [a for a in await db.list_active_absences(guild.id) if a["user_id"] == user_id]
+        existing = next((a for a in rows if a["start_date"] == start_s), None) or next(
+            (a for a in rows if a["start_date"] <= end_s and a["end_date"] >= start_s), None)
         if existing:
-            if existing["start_date"] != str(start_d) or existing["end_date"] != str(end_d):
-                await db.update_absence_dates(existing["id"], str(start_d), str(end_d))
-        else:
+            await db.update_absence_dates(existing["id"], start_s, end_s)
+        elif mtype != "absence_fin":
             await db.create_absence(
                 guild_id=guild.id, user_id=user_id,
                 motif=(payload.get("reason") or "Absence déclarée sur le site")[:500],
-                start_date=str(start_d), end_date=str(end_d),
+                start_date=start_s, end_date=end_s,
             )
-        from zoneinfo import ZoneInfo
-        from config import TIMEZONE
-        today = datetime.now(ZoneInfo(TIMEZONE)).date()
-        if start_d <= today <= end_d:
-            await _apply_temp_role(guild, user_id, conf, add=True)
-        elif end_d < today:
-            error = await _apply_temp_role(guild, user_id, conf, add=False)
-            ex = await db.get_active_absence_for_user(guild.id, user_id)
-            if ex and not error:
-                await db.expire_absence(ex["id"])
+        error = await refresh_member_absence(guild, user_id)
+        if error:
+            log.warning("Rôle Absent (%s) : %s", user_id, error)
 
     async def _handle(self, msg: dict[str, Any]) -> None:
         mid = msg.get("id")
@@ -463,6 +457,10 @@ class SiteOutbox(commands.Cog):
 
         if is_validation:
             channel = await validation_channel(await self._guild())
+            if channel is None:
+                # Pas confirmé : le site le redonnera, la demande partira dès que le salon sera configuré
+                log.warning("Salon des validations ATC non configuré (/config-panel → Fréquences ATC)")
+                return
         elif target == "membre":
             did = msg.get("discord_id")
             if did:

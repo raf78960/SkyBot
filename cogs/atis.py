@@ -599,6 +599,21 @@ class AtisCog(commands.Cog):
         self.active_repeats = {}
         self.atc_status = {}
         self.manual_runway = {}
+        self.voice_locks = {}  # un seul ATIS vocal à la fois par serveur
+
+    async def _wait_voice_encryption(self, voice_client, timeout: float = 20.0):
+        """Attend le chiffrement vocal Discord (DAVE) : avant, personne n'entend le son envoyé."""
+        connection = voice_client._connection
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        while loop.time() < end:
+            if voice_client.is_connected() and (not connection.dave_protocol_version or connection.can_encrypt):
+                return
+            await asyncio.sleep(0.2)
+        raise RuntimeError(
+            "Le chiffrement vocal Discord (DAVE) ne s'est pas établi, l'ATIS serait inaudible. "
+            "Sur le serveur du bot : pip install -r requirements.txt puis redémarrage."
+        )
 
     def log(self, msg: str):
         print(f"[{datetime.now(timezone.utc).strftime('%H:%M:%S')}] {msg}")
@@ -803,6 +818,12 @@ class AtisCog(commands.Cog):
         return embed
 
     async def play_atis(self, icao, voice_channel, text_channel, repeat_info=None):
+        """Diffuse l'ATIS en vocal. Retourne True si le son a été envoyé."""
+        lock = self.voice_locks.setdefault(voice_channel.guild.id, asyncio.Lock())
+        async with lock:
+            return await self._play_atis(icao, voice_channel, text_channel, repeat_info)
+
+    async def _play_atis(self, icao, voice_channel, text_channel, repeat_info=None):
         atis_text, letter = await self.generate_atis(icao)
         voice_error = None
         try:
@@ -842,10 +863,16 @@ class AtisCog(commands.Cog):
                             f"Le bot n'a pas les permissions « Se connecter » / « Parler » dans {voice_channel.mention}."
                         )
 
-                    voice_client = discord.utils.get(
-                        self.bot.voice_clients, guild=voice_channel.guild
-                    )
-                    if voice_client and voice_client.is_connected():
+                    if not any(not m.bot for m in voice_channel.members):
+                        raise RuntimeError(f"Personne n'est connecté dans {voice_channel.mention}.")
+
+                    guild = voice_channel.guild
+                    voice_client = guild.voice_client
+                    if voice_client and not voice_client.is_connected():
+                        # Connexion restée bloquée : elle empêcherait toute nouvelle connexion
+                        await voice_client.disconnect(force=True)
+                        voice_client = None
+                    if voice_client:
                         await voice_client.move_to(voice_channel)
                     else:
                         voice_client = await voice_channel.connect(self_deaf=True, timeout=30)
@@ -855,13 +882,8 @@ class AtisCog(commands.Cog):
                             await me.edit(suppress=False)
                         except discord.HTTPException:
                             pass
-                    # Laisse le temps à la connexion + au chiffrement DAVE de s'établir,
-                    # sinon les premières secondes d'audio sont perdues (silence)
-                    for _ in range(50):
-                        if voice_client.is_connected():
-                            break
-                        await asyncio.sleep(0.1)
-                    await asyncio.sleep(2)
+                    await self._wait_voice_encryption(voice_client)
+                    await asyncio.sleep(1)  # évite que le début soit coupé
                     if voice_client.is_playing():
                         voice_client.stop()
                     finished = asyncio.Event()
@@ -897,6 +919,7 @@ class AtisCog(commands.Cog):
                 inline=False,
             )
         await text_channel.send(embed=embed)
+        return voice_error is None
 
     def _atc_only(self, interaction: discord.Interaction):
         if not ATC_ROLE_ID:
@@ -924,10 +947,13 @@ class AtisCog(commands.Cog):
             return
         await interaction.response.defer()
         try:
-            await self.play_atis(
+            played = await self.play_atis(
                 icao.upper(), interaction.user.voice.channel, interaction.channel
             )
-            await interaction.followup.send("✅ Diffusion ATIS terminée.")
+            await interaction.followup.send(
+                "✅ Diffusion ATIS terminée." if played
+                else "❌ Diffusion vocale impossible : la raison est indiquée dans le message ATIS."
+            )
         except Exception as e:
             self.log(f"Erreur play_atis {icao.upper()}: {e}")
             await interaction.followup.send(f"❌ Diffusion vocale impossible: {e}")
@@ -948,12 +974,14 @@ class AtisCog(commands.Cog):
             f"🔁 ATIS {icao} lancé ({repetitions} diffusions)."
         )
 
+        voice_channel = interaction.user.voice.channel
+
         async def task():
             try:
                 for i in range(repetitions):
                     await self.play_atis(
                         icao,
-                        interaction.user.voice.channel,
+                        voice_channel,
                         interaction.channel,
                         repeat_info=f"{i + 1}/{repetitions}",
                     )

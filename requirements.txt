@@ -7,5 +7,5 @@ requests>=2.31
 Flask>=3.0
 gTTS>=2.5
 tzdata>=2024.2
-# davey 0.2 rend le bot muet avec discord.py 2.7.1 : ne pas enlever le <0.2
-davey>=0.1.7,<0.2
+# davey 0.2 rend le bot muet avec discord.py 2.7.1 : rester en 0.1.7
+davey==0.1.7

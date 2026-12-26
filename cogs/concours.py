@@ -288,7 +288,7 @@ class Concours(commands.Cog):
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(
-        name="classement",
+        name="classement-concours",
         description="Top 10 des personnes ayant le plus de points (paginé)",
     )
     async def classement_cmd(self, interaction: discord.Interaction):
@@ -627,7 +627,7 @@ class Concours(commands.Cog):
                 f"**Top 3 :**\n" + "\n".join(lines) + "\n\n"
                 f"Participants (photos) : **{n}**\n"
                 f"Les autres photos ont été supprimées.\n"
-                f"Utilise `/points` et `/classement` pour voir les scores."
+                f"Utilise `/points` et `/classement-concours` pour voir les scores."
             ),
             color=discord.Color.gold(),
         )
