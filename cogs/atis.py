@@ -4,6 +4,8 @@ Cog ATIS / aviation : METAR, calcul de pistes, diffusion vocale, commandes slash
 
 import os
 import asyncio
+import time
+import re
 import shutil
 import tempfile
 from datetime import datetime, timezone
@@ -15,7 +17,7 @@ from discord.ext import commands
 import requests
 from gtts import gTTS
 
-from config import CHECKWX_API_KEY, ATC_ROLE_ID, GUILD_ID
+from config import ATC_ROLE_ID, GUILD_ID
 try:
     from config import AIRPORT_DB_TOKEN
 except ImportError:
@@ -591,6 +593,38 @@ def _airportdb_freqs(airport: dict) -> dict:
     return out
 
 
+NOAA_URL = "https://aviationweather.gov/api/data/metar"
+METAR_TTL = 600
+_metar_cache: dict = {}
+
+
+def _from_noaa(m: dict) -> dict:
+    """Convertit un METAR NOAA au format utilisé par le reste du code (ancien format CheckWX)."""
+    raw = m.get("rawOb") or "N/A"
+    # Visibilité : en mètres depuis le METAR brut (hors tendances), sinon en miles terrestres (champ visib)
+    obs = re.split(r" (?:RMK|BECMG|TEMPO|NOSIG)", raw)[0]
+    found = re.search(r" (\d{4})(?:NDV)?(?= |$)", obs)
+    if "CAVOK" in obs:
+        meters = 10000
+    elif found:
+        meters = 10000 if found.group(1) == "9999" else int(found.group(1))
+    else:
+        try:
+            meters = round(float(str(m.get("visib")).rstrip("+")) * 1609.34)
+        except ValueError:
+            meters = 0
+    wdir = m.get("wdir")
+    metar = {
+        "raw_text": raw,
+        "wind": {"degrees": wdir if isinstance(wdir, int) else 0, "speed_kts": m.get("wspd") or 0},
+        "visibility": {"meters": meters},
+        "barometer": {"hpa": m.get("altim") or 0},
+    }
+    if m.get("temp") is not None:
+        metar["temperature"] = {"celsius": round(m["temp"])}
+    return metar
+
+
 class AtisCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -624,25 +658,31 @@ class AtisCog(commands.Cog):
         print(f"[{datetime.now(timezone.utc).strftime('%H:%M:%S')}] {msg}")
 
     async def get_metar(self, icao: str):
-        def fetch():
-            if not CHECKWX_API_KEY:
-                print(f"[ERROR] CHECKWX_API_KEY manquant")
-                return self._empty_metar()
-            url = f"https://api.checkwx.com/metar/{icao}/decoded"
-            headers = {"X-API-Key": CHECKWX_API_KEY}
-            try:
-                r = requests.get(url, headers=headers, timeout=30)
-                r.raise_for_status()
-                data = r.json().get("data") or []
-                if not data:
-                    print(f"[ERROR] METAR {icao} non disponible : réponse vide")
-                    return self._empty_metar()
-                return data[0]
-            except requests.exceptions.RequestException as e:
-                print(f"[ERROR] METAR {icao} impossible à récupérer : {e}")
-                return self._empty_metar()
+        """METAR via la NOAA (gratuit, sans clé), gardé 10 min en cache."""
+        cached = _metar_cache.get(icao)
+        if cached and time.monotonic() - cached[0] < METAR_TTL:
+            return cached[1]
 
-        return await asyncio.to_thread(fetch)
+        def fetch():
+            r = requests.get(
+                NOAA_URL,
+                params={"ids": icao, "format": "json"},
+                headers={"User-Agent": "SkyBot/ATIS"},
+                timeout=15,
+            )
+            r.raise_for_status()
+            # 204 = aucun METAR pour ce code
+            return r.json() if r.status_code != 204 else []
+
+        try:
+            data = await asyncio.to_thread(fetch)
+            metar = _from_noaa(data[0]) if data else self._empty_metar()
+        except (requests.exceptions.RequestException, ValueError) as e:
+            print(f"[ERROR] METAR {icao} impossible à récupérer : {e}")
+            # en cas de panne, on garde le dernier METAR connu
+            return cached[1] if cached else self._empty_metar()
+        _metar_cache[icao] = (time.monotonic(), metar)
+        return metar
 
     @staticmethod
     def _empty_metar():
